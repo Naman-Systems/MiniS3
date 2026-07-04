@@ -7,32 +7,38 @@ import type { Express } from 'express';
 
 import { MetadataDb } from './metadata/metadataDb.js';
 import { BlobStore } from './storage/blobStore.js';
+import { ChunkSessionManager } from './upload/chunkSession.js';
 import { createUploadRouter } from './upload/uploadController.js';
 
 export interface AppConfig {
   dataDir: string;
+  sessionTtlMs?: number;
 }
 
 export interface App {
   express: Express;
   blobStore: BlobStore;
   metadata: MetadataDb;
+  sessions: ChunkSessionManager;
   close: () => void;
 }
 
 export async function createApp(config: AppConfig): Promise<App> {
   const blobsDir = path.join(config.dataDir, 'blobs');
+  const tmpDir = path.join(config.dataDir, 'tmp');
   await fs.mkdir(blobsDir, { recursive: true });
+  await fs.mkdir(tmpDir, { recursive: true });
 
   const blobStore = new BlobStore(blobsDir);
   const metadata = new MetadataDb(path.join(config.dataDir, 'metadata.db'));
+  const sessions = new ChunkSessionManager(tmpDir, config.sessionTtlMs);
 
   const app = express();
   const raw = express.raw({ type: () => true, limit: '1gb' });
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
 
-  app.use(raw, createUploadRouter({ blobStore, metadata }));
+  app.use(raw, createUploadRouter({ blobStore, metadata, sessions }));
 
   app.get('/files', (_req, res) => {
     res.json(metadata.listFiles());
@@ -77,11 +83,15 @@ export async function createApp(config: AppConfig): Promise<App> {
     res.status(204).end();
   });
 
+  sessions.startSweeper();
+
   return {
     express: app,
     blobStore,
     metadata,
+    sessions,
     close: () => {
+      sessions.stopSweeper();
       metadata.close();
     },
   };
