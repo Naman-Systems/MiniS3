@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import express from 'express';
 import type { Express } from 'express';
 
+import { CdnCache, LruCache } from './cdn/cacheLayer.js';
 import { MetadataDb } from './metadata/metadataDb.js';
 import { BlobStore } from './storage/blobStore.js';
 import { ChunkSessionManager } from './upload/chunkSession.js';
@@ -12,6 +13,7 @@ import { createUploadRouter } from './upload/uploadController.js';
 
 export interface AppConfig {
   dataDir: string;
+  cacheEntries?: number;
   sessionTtlMs?: number;
 }
 
@@ -19,9 +21,12 @@ export interface App {
   express: Express;
   blobStore: BlobStore;
   metadata: MetadataDb;
+  cdn: CdnCache;
   sessions: ChunkSessionManager;
   close: () => void;
 }
+
+const DEFAULT_CACHE_ENTRIES = 128;
 
 export async function createApp(config: AppConfig): Promise<App> {
   const blobsDir = path.join(config.dataDir, 'blobs');
@@ -31,6 +36,10 @@ export async function createApp(config: AppConfig): Promise<App> {
 
   const blobStore = new BlobStore(blobsDir);
   const metadata = new MetadataDb(path.join(config.dataDir, 'metadata.db'));
+  const cdn = new CdnCache(
+    blobStore,
+    new LruCache(config.cacheEntries ?? DEFAULT_CACHE_ENTRIES),
+  );
   const sessions = new ChunkSessionManager(tmpDir, config.sessionTtlMs);
 
   const app = express();
@@ -53,19 +62,24 @@ export async function createApp(config: AppConfig): Promise<App> {
     res.json(record);
   });
 
-  // Download a blob by its content hash, straight from disk for now.
+  // Download a blob by its content hash, through the cache. First hit for a
+  // hash is a MISS served from disk; later hits are HITs served from memory.
   app.get('/blobs/:hash', async (req, res) => {
     const { hash } = req.params;
     if (!blobStore.has(hash)) {
       res.status(404).json({ error: 'not found' });
       return;
     }
-    const owner = metadata.listFiles().find((f) => f.hash === hash);
+    const { data, status } = await cdn.fetch(hash);
+    const owner = metadata
+      .listFiles()
+      .find((f) => f.hash === hash);
+    res.setHeader('X-Cache', status);
     res.setHeader(
       'Content-Type',
       owner?.content_type ?? 'application/octet-stream',
     );
-    res.send(await blobStore.read(hash));
+    res.send(data);
   });
 
   // Delete one metadata entry. The blob only leaves disk once no other entry
@@ -79,6 +93,7 @@ export async function createApp(config: AppConfig): Promise<App> {
     metadata.removeFile(record.id);
     if (metadata.refCount(record.hash) === 0) {
       await blobStore.delete(record.hash);
+      cdn.invalidate(record.hash);
     }
     res.status(204).end();
   });
@@ -89,6 +104,7 @@ export async function createApp(config: AppConfig): Promise<App> {
     express: app,
     blobStore,
     metadata,
+    cdn,
     sessions,
     close: () => {
       sessions.stopSweeper();
