@@ -53,6 +53,33 @@ describe('MiniS3 API', () => {
     expect(await fs.readdir(shard)).toHaveLength(1);
   });
 
+  it('reassembles a chunked upload to the same hash as the whole file', async () => {
+    const whole = 'x'.repeat(5000);
+    const direct = await upload('whole.txt', whole);
+
+    const created = await (
+      await fetch(`${baseUrl}/uploads`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filename: 'chunked.txt', contentType: 'text/plain' }),
+      })
+    ).json();
+
+    const parts = [whole.slice(0, 2000), whole.slice(2000, 4000), whole.slice(4000)];
+    for (let i = 0; i < parts.length; i++) {
+      await fetch(`${baseUrl}/uploads/${created.id}/chunks/${i}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: parts[i],
+      });
+    }
+    const committed = await (
+      await fetch(`${baseUrl}/uploads/${created.id}/complete`, { method: 'POST' })
+    ).json();
+
+    expect(committed.hash).toBe(direct.hash);
+  });
+
   it('serves the stored content back on download', async () => {
     const file = await upload('download.txt', 'download me');
 
