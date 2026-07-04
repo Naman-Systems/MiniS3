@@ -14,7 +14,7 @@ let baseUrl: string;
 
 beforeEach(async () => {
   dataDir = await fs.mkdtemp(path.join(tmpdir(), 'minis3-api-'));
-  app = await createApp({ dataDir });
+  app = await createApp({ dataDir, cacheEntries: 16 });
   await new Promise<void>((resolve) => {
     server = app.express.listen(0, resolve);
   });
@@ -80,12 +80,15 @@ describe('MiniS3 API', () => {
     expect(committed.hash).toBe(direct.hash);
   });
 
-  it('serves the stored content back on download', async () => {
-    const file = await upload('download.txt', 'download me');
+  it('serves a MISS then a HIT for repeat downloads', async () => {
+    const file = await upload('cached.txt', 'download me');
 
-    const res = await fetch(`${baseUrl}/blobs/${file.hash}`);
+    const first = await fetch(`${baseUrl}/blobs/${file.hash}`);
+    const second = await fetch(`${baseUrl}/blobs/${file.hash}`);
 
-    expect(await res.text()).toBe('download me');
+    expect(first.headers.get('x-cache')).toBe('MISS');
+    expect(second.headers.get('x-cache')).toBe('HIT');
+    expect(await second.text()).toBe('download me');
   });
 
   it('keeps a shared blob alive until the last reference is deleted', async () => {
