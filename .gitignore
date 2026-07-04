@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+*.log
+
+# local notes and the original brief, not for the repo
+prep/
+Project.md
+project.md
+
+.claude/
+.DS_Store
