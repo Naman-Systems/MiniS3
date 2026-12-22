@@ -1,3 +1,6 @@
+// Metadata database contract tests.
+// These tests exercise SQLite record lifecycle and hash reference counting without
+// creating or reading actual blob files.
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

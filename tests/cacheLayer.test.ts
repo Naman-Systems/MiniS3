@@ -1,3 +1,6 @@
+// Cache behavior tests.
+// The suite distinguishes disk read-through misses from memory hits and verifies
+// least-recently-used eviction independently of HTTP serving.
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

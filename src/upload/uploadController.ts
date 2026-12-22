@@ -1,3 +1,7 @@
+// HTTP upload orchestration.
+// This router coordinates raw request bytes, chunk sessions, blob writes, and
+// metadata commits. It contains API behavior but leaves persistence details to
+// the injected storage and metadata classes.
 import { Router } from 'express';
 import type { Request } from 'express';
 

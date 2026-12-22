@@ -1,3 +1,6 @@
+// BlobStore contract tests.
+// These tests verify disk behavior directly: hash keys, sharding, deduplication,
+// round trips, and deletion. They do not depend on the HTTP or metadata layers.
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';

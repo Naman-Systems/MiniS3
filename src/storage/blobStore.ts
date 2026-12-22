@@ -1,3 +1,6 @@
+// Content-addressable file storage.
+// This module owns bytes and disk paths only; it does not know filenames,
+// metadata, HTTP, or database records.
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';

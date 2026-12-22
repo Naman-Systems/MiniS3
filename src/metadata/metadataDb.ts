@@ -1,3 +1,6 @@
+// SQLite metadata repository.
+// This module maps logical file records to content hashes. It deliberately does
+// not read or write blob bytes; blob lifecycle is counted through hash references.
 import Database from 'better-sqlite3';
 
 export interface FileRecord {

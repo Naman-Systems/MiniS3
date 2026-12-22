@@ -1,3 +1,6 @@
+// End-to-end HTTP API tests.
+// Each test starts a real temporary Express app and validates behavior across
+// routing, storage, metadata, chunk sessions, and the CDN cache.
 import { promises as fs } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -51,6 +54,28 @@ describe('MiniS3 API', () => {
     // Check disk directly: exactly one blob file under the shard directory.
     const shard = path.join(dataDir, 'blobs', a.hash.slice(0, 2));
     expect(await fs.readdir(shard)).toHaveLength(1);
+  });
+
+  it('preserves JSON filename and content type when starting a chunked upload', async () => {
+    const created = await (
+      await fetch(`${baseUrl}/uploads`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ filename: 'preserved.txt', contentType: 'text/plain' }),
+      })
+    ).json();
+
+    await fetch(`${baseUrl}/uploads/${created.id}/chunks/0`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: 'preserved content',
+    });
+    const committed = await (
+      await fetch(`${baseUrl}/uploads/${created.id}/complete`, { method: 'POST' })
+    ).json();
+
+    expect(committed.filename).toBe('preserved.txt');
+    expect(committed.content_type).toBe('text/plain');
   });
 
   it('reassembles a chunked upload to the same hash as the whole file', async () => {

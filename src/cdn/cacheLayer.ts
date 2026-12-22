@@ -1,3 +1,6 @@
+// In-process CDN-style cache.
+// LruCache stores hot blobs in memory; CdnCache adds read-through behavior while
+// keeping the BlobStore behind a narrow interface.
 import type { BlobStore } from '../storage/blobStore.js';
 
 export type CacheStatus = 'HIT' | 'MISS';

@@ -1,3 +1,6 @@
+// Application assembly and HTTP boundary.
+// This file creates dependencies, registers routes, and adapts HTTP requests
+// to the storage, metadata, cache, and chunk-session abstractions below.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,11 +46,16 @@ export async function createApp(config: AppConfig): Promise<App> {
   const sessions = new ChunkSessionManager(tmpDir, config.sessionTtlMs);
 
   const app = express();
-  const raw = express.raw({ type: () => true, limit: '1gb' });
+
+  // Parse JSON separately before the binary routes. The global raw parser must
+  // not consume upload-session JSON, or filename/contentType would be lost.
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/files', express.raw({ type: () => true, limit: '1gb' }));
+  app.use('/uploads/:id/chunks/:index', express.raw({ type: () => true, limit: '1gb' }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
 
-  app.use(raw, createUploadRouter({ blobStore, metadata, sessions }));
+  app.use(createUploadRouter({ blobStore, metadata, sessions }));
 
   app.get('/files', (_req, res) => {
     res.json(metadata.listFiles());

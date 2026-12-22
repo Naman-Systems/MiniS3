@@ -1,3 +1,6 @@
+// Temporary chunked-upload session manager.
+// Chunks remain isolated in disk temp folders until completion; assembly is
+// performed by chunk index, never by upload arrival order.
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
@@ -57,6 +60,9 @@ export class ChunkSessionManager {
   async assemble(id: string): Promise<Buffer> {
     const session = this.require(id);
     const indices = [...session.chunks].sort((a, b) => a - b);
+    if (indices.length === 0) {
+      throw new Error(`upload ${id} has no chunks`);
+    }
     for (let i = 0; i < indices.length; i++) {
       if (indices[i] !== i) {
         throw new Error(`missing chunk ${i} for upload ${id}`);

@@ -1,3 +1,6 @@
+// Chunk-session contract tests.
+// These tests cover index-based reassembly, gap rejection, and cleanup of
+// abandoned temporary upload data.
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,6 +46,13 @@ describe('ChunkSessionManager', () => {
     await manager.saveChunk(session.id, 2, Buffer.from('end'));
 
     await expect(manager.assemble(session.id)).rejects.toThrow(/missing chunk 1/);
+  });
+
+  it('refuses to assemble a session without any chunks', async () => {
+    const manager = new ChunkSessionManager(root);
+    const session = await manager.create('empty.bin', 'application/octet-stream');
+
+    await expect(manager.assemble(session.id)).rejects.toThrow(/has no chunks/);
   });
 
   it('removes an abandoned session and its temp files on cleanup', async () => {
