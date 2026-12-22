@@ -1,194 +1,177 @@
-# MiniS3
+<div align="center">
 
-A small **content-addressable blob storage** service — upload files in one shot
-or in chunks, store them on disk keyed by the hash of their content (not their
-name), track metadata in SQLite, and serve downloads through an in-memory LRU
-cache that behaves like a CDN in front of storage.
+# 🪣 MiniS3
 
-Portfolio-scale on purpose: local disk, SQLite, an in-process cache. It's built
-to show the interesting tradeoffs — deduplication, reference counting, cache
-hit/miss — not to reimplement S3.
+**Content-addressable blob storage with chunked uploads, deduplication and a CDN-style cache.**
 
-- **Runtime deps:** `express`, `better-sqlite3` — and `npm audit` reports **zero
-  vulnerabilities**.
-- **Tests:** 19 passing (Vitest), strict TypeScript.
-- **Setup:** fresh clone to a working demo in under 5 minutes — see
-  [`setup.md`](./setup.md).
+![Node.js](https://img.shields.io/badge/Node.js-20-339933?logo=nodedotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Express](https://img.shields.io/badge/Express-HTTP-000000?logo=express&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-metadata-003B57?logo=sqlite&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-19%20passing-6E9F18?logo=vitest&logoColor=white)
 
-## Features
+[Features](#-features) • [Quick start](#-quick-start) • [Architecture](#-architecture) • [API](#-api) • [Tests](#-tests)
 
-- **Content-addressable storage** — the storage key is `sha256(content)`.
-  Identical bytes are stored once no matter how many times, or under how many
-  names, they're uploaded.
-- **Automatic deduplication** — two files with the same content share one blob on
-  disk and two metadata rows.
-- **Reference counting** — a blob is removed from disk only when the last
-  metadata row referencing it is deleted.
-- **Chunked uploads** — large files upload piece by piece; the server reassembles
-  in order, hashes once, and commits a single blob. Chunks can arrive in any
-  order.
-- **Abandoned-session cleanup** — a dropped upload never leaves orphaned data;
-  stale sessions are swept on a TTL.
-- **CDN-style cache** — downloads go through a read-through LRU. First request
-  for a hash is a `MISS` from disk, repeats are a `HIT` from memory, visible via
-  the `X-Cache` header.
+</div>
 
-## Quick start
+---
+
+## 📖 Overview
+
+MiniS3 stores files on local disk under the **hash of their content**, not their name. Metadata lives in SQLite, and downloads pass through an in-memory LRU cache that behaves like a CDN in front of storage.
+
+It is portfolio-scale on purpose. It's built to show the interesting trade-offs (deduplication, reference counting, cache hits and misses), not to reimplement S3.
+
+## ✨ Features
+
+| | Feature | What it does |
+|---|---|---|
+| 🔑 | **Content-addressable storage** | The storage key is `sha256(content)` |
+| 🧬 | **Deduplication** | Identical bytes are stored once, under any number of names |
+| 🔢 | **Reference counting** | A blob is removed only when its last metadata row is deleted |
+| 🧩 | **Chunked uploads** | Chunks arrive in any order and are reassembled by index |
+| 🧹 | **Session cleanup** | Abandoned upload sessions are swept after a TTL |
+| ⚡ | **Read-through LRU cache** | `X-Cache: MISS` on first download, `HIT` on repeats |
+
+## 🚀 Quick start
+
+**Prerequisite:** Node.js 20
 
 ```bash
 npm install
 npm start            # http://localhost:3000
+```
 
-# same content, two names -> one blob on disk, two metadata rows
+**See deduplication:** same content, two names, one blob.
+
+```bash
 curl -X POST localhost:3000/files -H 'x-filename: a.txt' --data 'hello'
 curl -X POST localhost:3000/files -H 'x-filename: b.txt' --data 'hello'
 curl localhost:3000/files
+```
 
-# download twice, watch the cache header flip MISS -> HIT
+**See the cache:** the header flips from `MISS` to `HIT`.
+
+```bash
 HASH=$(curl -s localhost:3000/files | grep -o '"hash":"[a-f0-9]*"' | head -1 | cut -d'"' -f4)
 curl -sD - -o /dev/null localhost:3000/blobs/$HASH | grep -i x-cache   # MISS
 curl -sD - -o /dev/null localhost:3000/blobs/$HASH | grep -i x-cache   # HIT
 ```
 
-Full install, configuration, and demo walkthrough: [`setup.md`](./setup.md).
+📘 Full install, configuration and demo walkthrough: [`setup.md`](./setup.md)
 
-## Why content-addressable?
+## 🏗 Architecture
 
-The storage key for a blob is `sha256(content)`, never the filename. Two
-different files with identical bytes hash to the same key, so they share one blob
-on disk. The metadata table records the two filenames separately, both pointing
-at that one hash. That's automatic deduplication, and it's the whole point.
-
-```
-  upload "report-final.txt"  ┐
-  ("the same bytes")         │        ┌─────────────────────────┐
-                             ├──hash──▶│  blobs/18/e31db9...eed1  │  one blob
-  upload "report-copy.txt"   │        └─────────────────────────┘
-  ("the same bytes")         ┘
-                                       ┌─────────────────────────┐
-                                       │  files table (SQLite)   │
-                                       │  1  report-final.txt ─┐ │  two rows,
-                                       │  2  report-copy.txt  ─┼─┼──▶ same hash
-                                       └───────────────────────┴─┘
+```mermaid
+flowchart TD
+    C([Client]) --> S[Express server]
+    S -->|uploads| U["upload/<br/>chunkSession · uploadController"]
+    S -->|file records| M[("metadata/<br/>SQLite")]
+    S -->|downloads| L["cdn/<br/>LRU cache"]
+    U --> B["storage/<br/>blobStore"]
+    L -->|on MISS| B
+    B --> D[("data/blobs/xx/rest-of-hash")]
 ```
 
-## Architecture
+| Module | Responsibility |
+|---|---|
+| `storage/blobStore.ts` | Bytes on disk, sharded by the first 2 hash characters. Knows nothing about filenames. |
+| `metadata/metadataDb.ts` | One `files` table. Knows blobs only by hash. |
+| `cdn/cacheLayer.ts` | Read-through LRU. Without it, downloads still work from disk. |
+| `upload/chunkSession.ts` | Temp directories for in-progress uploads, swept on a TTL. |
+| `server.ts` | Wiring only. |
 
-```
-   client
-     │  POST /files                GET /blobs/:hash
-     ▼                                   │
-┌─────────────────────────────────────────────────────┐
-│                    Express server                    │
-│                                                      │
-│  upload/            metadata/          cdn/          │
-│  ┌───────────────┐  ┌──────────────┐   ┌───────────┐ │
-│  │ chunkSession  │  │ metadataDb   │   │ CdnCache  │ │
-│  │ uploadCtrl    │  │ (SQLite)     │   │ (LRU)     │ │
-│  └──────┬────────┘  └──────────────┘   └─────┬─────┘ │
-│         │  reassemble + hash                 │ read  │
-│         ▼                                     ▼       │
-│                    storage/ blobStore                │
-│              content-addressable files on disk       │
-└─────────────────────────────────────────────────────┘
-                          │
-                          ▼
-              data/blobs/<2 chars>/<rest of hash>
+## 🧬 How deduplication works
+
+```mermaid
+flowchart LR
+    A["report-final.txt"] --> H{{sha256}}
+    B["report-copy.txt<br/>(same bytes)"] --> H
+    H --> O[("1 blob on disk")]
+    H --> R["2 rows in files table"]
 ```
 
-Each module has one job and stays out of the others' business:
+The reference count is simply the number of rows pointing at a hash (`SELECT COUNT(*) ... WHERE hash = ?`), so there is no separate counter to drift out of sync.
 
-- `storage/blobStore.ts` — bytes on disk, sharded `blobs/<2 chars>/<rest>`. Knows
-  nothing about filenames or the database.
-- `metadata/metadataDb.ts` — SQLite, one `files` table. Knows blobs only by hash;
-  never reads blob bytes.
-- `cdn/cacheLayer.ts` — read-through LRU in front of blob reads. Delete this
-  module and downloads still work — they just hit disk every time.
-- `upload/chunkSession.ts` — temp directories for in-progress chunked uploads,
-  swept on a TTL.
-- `server.ts` — wiring only.
+## 📤 Upload flows
 
-## Upload flows
-
-**One shot** — the request body is the whole file:
+**One shot:** the request body is the whole file.
 
 ```
-POST /files            body: <bytes>,  headers: x-filename, content-type
-  → hash the body, write blob if new, insert a metadata row
+POST /files    body: <bytes>    headers: x-filename, content-type
+  → hash the body, write the blob if new, insert a metadata row
 ```
 
-**Chunked** — for large files, uploaded piece by piece:
+**Chunked:** for large files.
 
-```
-POST /uploads                       → { id }          open a session
-PUT  /uploads/:id/chunks/:index     body: <chunk>     store chunk N (any order)
-POST /uploads/:id/complete          → metadata        reassemble 0..n, hash, commit
-```
-
-Chunks land in a per-session temp directory; nothing touches the blob store until
-`complete`. Reassembly is strictly by index, so an incomplete upload (a missing
-chunk) is rejected instead of committing a corrupt blob. Sessions abandoned past
-the TTL are swept along with their temp files.
-
-## Cache hit/miss
-
-```
-GET /blobs/<hash>   (first time)   → X-Cache: MISS   read from disk, cache it
-GET /blobs/<hash>   (again)        → X-Cache: HIT    served from memory
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: POST /uploads
+    S-->>C: { id }
+    loop each chunk, any order
+        C->>S: PUT /uploads/:id/chunks/:index
+    end
+    C->>S: POST /uploads/:id/complete
+    S->>S: reassemble, hash, commit
+    S-->>C: metadata
 ```
 
-The cache is an LRU with a fixed entry cap; the least-recently-used blob is
-evicted when it's full. Deleting the last metadata row for a hash removes the
-blob from disk and invalidates its cache entry.
+Nothing reaches the blob store until `complete`. An upload with a gap in its chunk indexes is rejected.
 
-## Reference counting
+## ⚡ Caching
 
-A blob's reference count is just how many metadata rows point at its hash —
-`SELECT COUNT(*) ... WHERE hash = ?`, no separate counter to drift out of sync.
-Deleting one filename decrements it implicitly; the blob is only removed from
-disk once the count hits zero.
+```
+GET /blobs/<hash>   first time   → X-Cache: MISS   read from disk, then cache
+GET /blobs/<hash>   again        → X-Cache: HIT    served from memory
+```
 
-## API
+The cache holds a fixed number of entries and evicts the least recently used. Deleting the last reference to a blob removes it from disk and invalidates its cache entry.
 
-| Method | Path                          | Purpose                               |
-|--------|-------------------------------|---------------------------------------|
-| POST   | `/files`                      | one-shot upload (raw body)            |
-| GET    | `/files`                      | list metadata                         |
-| GET    | `/files/:id`                  | one metadata record                   |
-| DELETE | `/files/:id`                  | delete a metadata row (+ blob if last)|
-| GET    | `/blobs/:hash`                | download a blob through the cache     |
-| POST   | `/uploads`                    | open a chunked upload session         |
-| PUT    | `/uploads/:id/chunks/:index`  | upload one chunk                      |
-| POST   | `/uploads/:id/complete`       | reassemble, hash, commit              |
-| DELETE | `/uploads/:id`                | abandon a session                     |
-| GET    | `/health`                     | liveness check                        |
+## 🔌 API
 
-## Tests
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/files` | One-shot upload (raw body) |
+| `GET` | `/files` | List metadata |
+| `GET` | `/files/:id` | Get one metadata record |
+| `DELETE` | `/files/:id` | Delete a record (and the blob if last) |
+| `GET` | `/blobs/:hash` | Download through the cache |
+| `POST` | `/uploads` | Open an upload session |
+| `PUT` | `/uploads/:id/chunks/:index` | Upload one chunk |
+| `POST` | `/uploads/:id/complete` | Reassemble, hash, commit |
+| `DELETE` | `/uploads/:id` | Abandon a session |
+| `GET` | `/health` | Liveness check |
+
+## 🧪 Tests
 
 ```bash
 npm test
 ```
 
-Covers the things that actually matter: identical content produces one blob on
-disk but two metadata rows, a chunked upload reassembles to the same hash as the
-whole file, an abandoned session gets cleaned up, downloads report MISS then HIT,
-and a shared blob survives until its last reference is deleted.
+The 19 tests cover:
 
-## Project layout
+- ✅ Identical content gives one blob and two metadata rows
+- ✅ A chunked upload hashes the same as the whole file
+- ✅ Abandoned sessions are cleaned up
+- ✅ Downloads report `MISS`, then `HIT`
+- ✅ A shared blob survives until its last reference is deleted
+
+## 📁 Project layout
 
 ```
 src/
-  storage/   blobStore.ts   content-addressable read/write on disk
-             hash.ts        sha256 helper
-  metadata/  metadataDb.ts  SQLite, one files table
-  upload/    chunkSession.ts   in-progress chunked uploads
-             uploadController.ts
-  cdn/       cacheLayer.ts  LRU + read-through CdnCache
-  server.ts  wires it all together
+├── storage/     blobStore.ts · hash.ts
+├── metadata/    metadataDb.ts
+├── upload/      chunkSession.ts · uploadController.ts
+├── cdn/         cacheLayer.ts
+└── server.ts
 tests/
 ```
 
-## Stack
+## 🛠 Stack
 
-TypeScript on Node 20, Express for the HTTP layer, `better-sqlite3` for metadata,
-raw `fs` for blobs, Vitest for tests.
+**TypeScript** on **Node 20** · **Express** for HTTP · **better-sqlite3** for metadata · raw **fs** for blobs · **Vitest** for tests
+
+Runtime dependencies are just `express` and `better-sqlite3`, with zero vulnerabilities reported by `npm audit`.
